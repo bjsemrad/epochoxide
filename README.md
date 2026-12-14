@@ -12,7 +12,7 @@ It runs as a small user daemon, keeps common desktop data warm in memory, and ex
 - Clipboard history for text and images.
 - Optional OCR for image clipboard entries through `tesseract`.
 - Clipboard edit actions for text and image clips.
-- Window search and focus for Hyprland, Sway, Niri, and X11/wmctrl environments.
+- Window search and focus for Hyprland, Sway, Niri, MangoWC, Umbriel, and X11/wmctrl environments.
 - Calculator results through `qalc` when available, with local arithmetic fallback.
 - Custom TOML menus.
 - User systemd service for warm, low-latency queries.
@@ -257,6 +257,7 @@ Supported backends:
 - Hyprland through `hyprctl`
 - Sway through `swaymsg`
 - Niri through `niri msg`
+- Umbriel through `umbriel <query> --json` and `umbriel msg`
 - X11 through `wmctrl`
 
 ```bash
@@ -566,8 +567,9 @@ where it is not. Windows sort by workspace, then left to right and top to bottom
 appear on screen, rather than the focus or creation order compositors return internally.
 
 `id` is backend-qualified and round-trips: pass it straight back to `focusWindow`. Hyprland
-reports a window's monitor as an index and niri reports workspaces by id — both are resolved to
-names here so the shell never has to.
+reports a window's monitor as an index and niri and Umbriel report workspaces by id — all are
+resolved to names here so the shell never has to. Umbriel's window `x`/`y` are its column and row,
+as niri's are, so the shell's minimap groups both the same way.
 
 ### Live updates
 
@@ -576,7 +578,7 @@ epochoxide api compositor.subscribe
 ```
 
 Streams a full state snapshot: once on connect, then again whenever anything changes. The daemon
-watches Hyprland's `.socket2.sock` or niri's event stream and re-reads normalized state; backends
+watches Hyprland's `.socket2.sock`, niri's event stream, or `umbriel subscribe` and re-reads normalized state; backends
 with no event source fall back to polling. Compositor events are never forwarded -- a raw
 `workspace>>3` line is exactly the detail this layer exists to absorb, so an event only triggers a
 re-read. Snapshots that match the previous one are not sent, so the several events a compositor
@@ -585,7 +587,7 @@ emits for one action arrive as a single update.
 Being a streaming method, it holds the connection open and needs a running daemon.
 
 Backends live one per file under `src/compositor/`, each an implementation of the `Compositor`
-trait. Hyprland, niri, and sway are supported, with wmctrl as an X11 fallback that can only list
+trait. Hyprland, niri, MangoWC, Umbriel, and sway are supported, with wmctrl as an X11 fallback that can only list
 and focus windows. The backend that answers is detected at call time, so a compositor restart
 does not need a daemon restart. Adding one means adding a module and a line in `backends()`.
 
@@ -1145,7 +1147,7 @@ Some providers call common desktop tools when available:
 - `tesseract` for OCR, both on clipboard images and on `capture.ocr`.
 - `xdg-utils` for opening files/apps.
 - `wmctrl` for X11 window focus.
-- `hyprctl`, `swaymsg`, or `niri` for compositor windows.
+- `hyprctl`, `swaymsg`, `niri`, `mmsg`, or `umbriel` for compositor windows.
 - `qalc` for advanced calculations and unit conversion.
 
 The Nix modules expose common runtime tools to the systemd service through its `PATH`.

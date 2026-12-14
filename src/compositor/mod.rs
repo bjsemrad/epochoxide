@@ -3,6 +3,7 @@ pub mod ipc;
 mod mango;
 mod niri;
 mod sway;
+mod umbriel;
 mod wmctrl;
 
 use anyhow::Result;
@@ -145,14 +146,16 @@ fn backends() -> Vec<Box<dyn Compositor>> {
     let hypr = || Box::new(hyprland::Hyprland) as Box<dyn Compositor>;
     let niri = || Box::new(niri::Niri) as Box<dyn Compositor>;
     let mango = || Box::new(mango::Mango) as Box<dyn Compositor>;
+    let umbriel = || Box::new(umbriel::Umbriel) as Box<dyn Compositor>;
     let sway = || Box::new(sway::Sway) as Box<dyn Compositor>;
     let wmctrl = || Box::new(wmctrl::Wmctrl) as Box<dyn Compositor>;
     match preferred_from_env() {
-        Some("hypr") => vec![hypr(), niri(), mango(), sway(), wmctrl()],
-        Some("sway") => vec![sway(), hypr(), niri(), mango(), wmctrl()],
-        Some("niri") => vec![niri(), hypr(), mango(), sway(), wmctrl()],
-        Some("mango") => vec![mango(), hypr(), niri(), sway(), wmctrl()],
-        _ => vec![hypr(), niri(), mango(), sway(), wmctrl()],
+        Some("hypr") => vec![hypr(), niri(), mango(), umbriel(), sway(), wmctrl()],
+        Some("sway") => vec![sway(), hypr(), niri(), mango(), umbriel(), wmctrl()],
+        Some("niri") => vec![niri(), hypr(), mango(), umbriel(), sway(), wmctrl()],
+        Some("mango") => vec![mango(), hypr(), niri(), umbriel(), sway(), wmctrl()],
+        Some("umbriel") => vec![umbriel(), hypr(), niri(), mango(), sway(), wmctrl()],
+        _ => vec![hypr(), niri(), mango(), umbriel(), sway(), wmctrl()],
     }
 }
 
@@ -169,12 +172,16 @@ pub fn preferred_from_env() -> Option<&'static str> {
     if std::env::var_os("MANGO_INSTANCE_SIGNATURE").is_some() {
         return Some("mango");
     }
+    if std::env::var_os("UMBRIEL_SOCKET").is_some() {
+        return Some("umbriel");
+    }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok()?.to_lowercase();
     for (needle, name) in [
         ("hypr", "hypr"),
         ("sway", "sway"),
         ("niri", "niri"),
         ("mango", "mango"),
+        ("umbriel", "umbriel"),
     ] {
         if desktop.contains(needle) {
             return Some(name);
@@ -295,6 +302,7 @@ mod tests {
             "NIRI_SOCKET",
             "HYPRLAND_INSTANCE_SIGNATURE",
             "MANGO_INSTANCE_SIGNATURE",
+            "UMBRIEL_SOCKET",
             "XDG_CURRENT_DESKTOP",
         ] {
             if !vars.iter().any(|(name, _)| *name == key) {
@@ -325,6 +333,20 @@ mod tests {
     }
 
     #[test]
+    fn detects_umbriel_from_its_socket() {
+        let _guard = lock_env();
+        set(&[("UMBRIEL_SOCKET", "/run/user/1000/umbriel-wayland-0.sock")]);
+        assert_eq!(preferred_from_env(), Some("umbriel"));
+    }
+
+    #[test]
+    fn detects_umbriel_from_xdg_desktop() {
+        let _guard = lock_env();
+        set(&[("XDG_CURRENT_DESKTOP", "umbriel")]);
+        assert_eq!(preferred_from_env(), Some("umbriel"));
+    }
+
+    #[test]
     fn without_any_signal_no_backend_is_preferred() {
         let _guard = lock_env();
         set(&[]);
@@ -344,13 +366,13 @@ mod tests {
     #[test]
     fn every_backend_is_tried_whatever_the_environment_says() {
         let names: Vec<&str> = backends().iter().map(|backend| backend.name()).collect();
-        for expected in ["hypr", "niri", "mango", "sway", "wmctrl"] {
+        for expected in ["hypr", "niri", "mango", "umbriel", "sway", "wmctrl"] {
             assert!(
                 names.contains(&expected),
                 "{expected} missing from {names:?}"
             );
         }
-        assert_eq!(names.len(), 5, "a backend is listed twice: {names:?}");
+        assert_eq!(names.len(), 6, "a backend is listed twice: {names:?}");
     }
 
     fn window(workspace: &str, x: i64, y: i64, id: &str) -> Window {

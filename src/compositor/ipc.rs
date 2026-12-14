@@ -293,6 +293,94 @@ fn mango_socket() -> Option<PathBuf> {
     latest.map(|(_, path)| path)
 }
 
+/// `umbriel` with its socket found: the CLI looks only at `UMBRIEL_SOCKET` and `WAYLAND_DISPLAY`,
+/// and a user service may have neither, or a stale value from an earlier session.
+pub fn umbriel() -> std::process::Command {
+    let mut command = std::process::Command::new("umbriel");
+    if let Some(socket) = umbriel_socket() {
+        command.env("UMBRIEL_SOCKET", socket);
+    }
+    command
+}
+
+pub fn umbriel_output(args: &[&str]) -> Option<String> {
+    let mut command = umbriel();
+    command.args(args);
+    output(command)
+}
+
+/// The compositor's own error (`error: unknown window: ...`) is kept for the failure.
+pub fn umbriel_action(args: &[&str]) -> Result<()> {
+    let out = umbriel()
+        .arg("msg")
+        .args(args)
+        .output()
+        .context("running umbriel")?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let said = said.strip_prefix("error: ").unwrap_or(&said).to_string();
+    anyhow::bail!("umbriel rejected {}: {said}", args.join(" "))
+}
+
+/// `umbriel subscribe` prints a JSON line per change (and one per stream on connect).
+pub fn umbriel_watch(on_event: &mut dyn FnMut() -> anyhow::Result<()>) -> Result<()> {
+    let mut child = umbriel()
+        .args(["subscribe", "windows,workspaces,outputs"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("starting umbriel subscribe")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("umbriel subscribe has no stdout")?;
+    let mut result = Ok(());
+    for line in BufReader::new(stdout).lines() {
+        let Ok(_line) = line else { break };
+        if let Err(err) = on_event() {
+            result = Err(err);
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+/// `UMBRIEL_SOCKET` when it still exists, then the one for `WAYLAND_DISPLAY`, then the newest
+/// `umbriel-*.sock` in the runtime directory.
+fn umbriel_socket() -> Option<PathBuf> {
+    if let Some(socket) = std::env::var_os("UMBRIEL_SOCKET").map(PathBuf::from) {
+        if socket.exists() {
+            return Some(socket);
+        }
+    }
+    let rt = PathBuf::from(runtime_dir());
+    if let Ok(display) = std::env::var("WAYLAND_DISPLAY") {
+        let socket = rt.join(format!("umbriel-{display}.sock"));
+        if socket.exists() {
+            return Some(socket);
+        }
+    }
+    let mut latest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(&rt).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !(name.starts_with("umbriel-") && name.ends_with(".sock")) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if latest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            latest = Some((modified, entry.path()));
+        }
+    }
+    latest.map(|(_, path)| path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::lua_string;

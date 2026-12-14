@@ -211,7 +211,7 @@
           package = cfg.package;
           socket = cfg.socket;
           runtimePath = lib.makeBinPath cfg.runtimePackages;
-          # Compositor CLIs (hyprctl, niri, swaymsg) are usually already
+          # Compositor CLIs (hyprctl, niri, umbriel, swaymsg) are usually already
           # installed through the NixOS system or user profile rather than
           # declared here. Append those profile bin paths so the windows
           # provider can reach them without making EpochOxide depend on a
