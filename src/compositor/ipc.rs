@@ -114,7 +114,7 @@ pub fn hypr_workspace_dispatch(handle: &str) -> Result<()> {
     anyhow::bail!("hyprland rejected workspace \"{handle}\"")
 }
 
-fn lua_string(value: &str) -> String {
+pub fn lua_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

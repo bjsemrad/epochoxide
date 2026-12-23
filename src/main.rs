@@ -1,3 +1,4 @@
+mod ai;
 mod api;
 mod awake;
 mod capture;
@@ -16,6 +17,7 @@ mod power;
 mod providers;
 mod server;
 mod service;
+mod stats;
 mod tailscale;
 mod terminal;
 mod types;

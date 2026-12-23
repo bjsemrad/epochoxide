@@ -1,6 +1,6 @@
-use super::ipc::{umbriel_action, umbriel_output, umbriel_watch};
-use super::{Compositor, Monitor, Window, WindowRegion, Workspace};
-use anyhow::Result;
+use super::ipc::{umbriel, umbriel_action, umbriel_output, umbriel_watch};
+use super::{transform_name, Compositor, Monitor, Window, WindowRegion, Workspace};
+use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -31,6 +31,14 @@ impl Compositor for Umbriel {
                 .map(workspace_from)
                 .collect(),
         )
+    }
+
+    fn set_scale(&self, output: &str, scale: f64) -> Result<()> {
+        config_set(&format!("output.{output}.scale"), &scale.to_string())
+    }
+
+    fn set_transform(&self, output: &str, transform: &str) -> Result<()> {
+        config_set(&format!("output.{output}.transform"), transform)
     }
 
     fn monitors(&self) -> Option<Vec<Monitor>> {
@@ -150,6 +158,19 @@ fn workspace_names(workspaces: &[Value]) -> HashMap<String, String> {
         .collect()
 }
 
+fn config_set(key: &str, value: &str) -> Result<()> {
+    let out = umbriel()
+        .args(["config", "set", key, value])
+        .output()
+        .context("running umbriel")?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let said = said.strip_prefix("error: ").unwrap_or(&said).to_string();
+    anyhow::bail!("umbriel refused {key} = {value}: {said}")
+}
+
 fn monitor_from(output: &Value) -> Monitor {
     let name = string(output, "name").unwrap_or_default();
     let size = output.get("logical_size");
@@ -160,6 +181,13 @@ fn monitor_from(output: &Value) -> Monitor {
         height: size.map(|s| int(s, "height")).unwrap_or(0),
         scale: output.get("scale").and_then(Value::as_f64).unwrap_or(1.0),
         focused: flag(output, "focused"),
+        pixel_width: 0,
+        pixel_height: 0,
+        transform: string(output, "transform")
+            .map(|t| transform_name(&t))
+            .unwrap_or_default(),
+        x: output.get("position").map(|p| int(p, "x")).unwrap_or(0),
+        y: output.get("position").map(|p| int(p, "y")).unwrap_or(0),
     }
 }
 

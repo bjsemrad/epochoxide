@@ -1,5 +1,6 @@
 use crate::{
-    awake, capture, compositor, hardware, localsend, night, nix, power, tailscale, wallpaper,
+    ai, awake, capture, compositor, hardware, localsend, night, nix, power, stats, tailscale,
+    wallpaper,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -138,6 +139,25 @@ const COMPOSITOR: &[Method] = &[
         "closeWindow",
         "Close a window by id",
         &[("id", "string, from compositor.windows")],
+    ),
+    method(
+        "setScale",
+        "Set an output's scale until the compositor restarts; the config stays as it is",
+        &[
+            ("output", "string, a monitor name from compositor.monitors"),
+            ("scale", "number, 0.5 to 4"),
+        ],
+    ),
+    method(
+        "setTransform",
+        "Rotate or flip an output until the compositor restarts; the config stays as it is",
+        &[
+            ("output", "string, a monitor name from compositor.monitors"),
+            (
+                "transform",
+                "string: normal, 90, 180, 270, flipped, flipped-90, flipped-180 or flipped-270",
+            ),
+        ],
     ),
     method(
         "focusWorkspace",
@@ -314,6 +334,15 @@ const LOCALSEND: &[Method] = &[
     ),
 ];
 
+const AI: &[Method] = &[method(
+    "usage",
+    "Plan limits for Claude Code and Codex: percent used and when each window resets",
+    &[(
+        "refresh",
+        "optional bool; re-check unless the last check was under 30 seconds ago",
+    )],
+)];
+
 const NIX: &[Method] = &[
     method(
         "status",
@@ -346,6 +375,11 @@ const NIX: &[Method] = &[
 ];
 
 const SYSTEM: &[Method] = &[
+    method(
+        "stats",
+        "CPU, memory, temperature, fan, disk, and the busiest processes by name",
+        &[],
+    ),
     method(
         "power",
         "CPU power state: profile, governor, energy preference, turbo, and what is managing them",
@@ -444,6 +478,11 @@ const GROUPS: &[Group] = &[
         methods: &[],
     },
     Group {
+        name: "ai",
+        summary: "Coding assistant plan usage",
+        methods: AI,
+    },
+    Group {
         name: "nix",
         summary: "Flake update status and rebuilds",
         methods: NIX,
@@ -468,6 +507,7 @@ const ALWAYS_ANSWERS: &[&str] = &[
     "nix.status",
     "system.stayAwake",
     "system.hardware",
+    "system.stats",
     "system.nightLight",
     "wallpaper.status",
 ];
@@ -487,6 +527,7 @@ fn availability(group: &str) -> Availability {
                 Availability::Unavailable("the tailscale CLI is not installed".into())
             }
         }
+        "ai" => Availability::Available,
         "nix" => match nix::available() {
             Ok(()) => Availability::Available,
             Err(reason) => Availability::Unavailable(reason),
@@ -777,6 +818,23 @@ pub fn dispatch(method: &str, params: &Value, version: Option<u32>) -> Result<Va
             compositor::close_window(param_str(params, "id")?).map_err(backend_error)?;
             Ok(json!({ "closed": true }))
         }
+        ("compositor", "setScale") => {
+            let output = param_str(params, "output")?;
+            let scale = param_number(params, "scale")?.ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::InvalidParams,
+                    "missing required parameter \"scale\"",
+                )
+            })?;
+            compositor::set_scale(output, scale).map_err(backend_error)?;
+            Ok(json!({ "output": output, "scale": scale }))
+        }
+        ("compositor", "setTransform") => {
+            let output = param_str(params, "output")?;
+            let transform = param_str(params, "transform")?;
+            compositor::set_transform(output, transform).map_err(backend_error)?;
+            Ok(json!({ "output": output, "transform": transform }))
+        }
         ("compositor", "focusWorkspace") => {
             compositor::focus_workspace(param_str(params, "id")?).map_err(backend_error)?;
             Ok(json!({ "focused": true }))
@@ -816,6 +874,7 @@ pub fn dispatch(method: &str, params: &Value, version: Option<u32>) -> Result<Va
         ("capture", "recording") => value(capture::recording().map_err(backend_error)?),
         ("system", "power") => value(power::status()),
         ("system", "hardware") => value(hardware::status()),
+        ("system", "stats") => value(stats::sample()),
         ("system", "firmware") => value(
             hardware::firmware(param_bool(params, "refresh").unwrap_or(false))
                 .map_err(backend_error)?,
@@ -858,6 +917,7 @@ pub fn dispatch(method: &str, params: &Value, version: Option<u32>) -> Result<Va
             let notify = param_bool(params, "notify").unwrap_or(true);
             value(awake::set(param_bool(params, "enabled"), reason, notify).map_err(backend_error)?)
         }
+        ("ai", "usage") => value(ai::usage(param_bool(params, "refresh") == Some(true))),
         ("nix", "status") => value(nix::status()),
         ("nix", "check") => value(nix::check().map_err(backend_error)?),
         ("nix", "update") => {

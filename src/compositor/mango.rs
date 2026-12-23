@@ -82,6 +82,11 @@ impl Compositor for Mango {
                         height: int(monitor, "height"),
                         scale: monitor.get("scale").and_then(Value::as_f64).unwrap_or(1.0),
                         focused: flag(monitor, "active"),
+                        pixel_width: 0,
+                        pixel_height: 0,
+                        transform: String::new(),
+                        x: int(monitor, "x"),
+                        y: int(monitor, "y"),
                     }
                 })
                 .collect(),

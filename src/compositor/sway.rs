@@ -1,5 +1,5 @@
 use super::ipc::{command_output, run};
-use super::{Compositor, Monitor, Window, Workspace};
+use super::{transform_name, Compositor, Monitor, Window, Workspace};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -70,6 +70,19 @@ impl Compositor for Sway {
                             .get("focused")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        pixel_width: mode
+                            .and_then(|m| m.get("width"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        pixel_height: mode
+                            .and_then(|m| m.get("height"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        transform: string(output, "transform")
+                            .map(|t| transform_name(&t))
+                            .unwrap_or_default(),
+                        x: rect(output, "x"),
+                        y: rect(output, "y"),
                     }
                 })
                 .collect(),

@@ -161,6 +161,7 @@
           # everywhere else -- niri, sway -- through wlr-gamma-control.
           hyprsunset
           gammastep
+          curl
         ];
     in
     {

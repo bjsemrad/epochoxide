@@ -61,6 +61,44 @@ pub struct Monitor {
     pub height: i64,
     pub scale: f64,
     pub focused: bool,
+    #[serde(default)]
+    pub pixel_width: i64,
+    #[serde(default)]
+    pub pixel_height: i64,
+    #[serde(default)]
+    pub transform: String,
+    #[serde(default)]
+    pub x: i64,
+    #[serde(default)]
+    pub y: i64,
+}
+
+pub const TRANSFORMS: [&str; 8] = [
+    "normal",
+    "90",
+    "180",
+    "270",
+    "flipped",
+    "flipped-90",
+    "flipped-180",
+    "flipped-270",
+];
+
+pub fn transform_name(raw: &str) -> String {
+    let flat: String = raw
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match flat.as_str() {
+        "" | "0" | "normal" => "normal".into(),
+        "flipped" => "flipped".into(),
+        degrees if degrees.chars().all(|c| c.is_ascii_digit()) => degrees.into(),
+        other => match other.strip_prefix("flipped") {
+            Some(degrees) => format!("flipped-{degrees}"),
+            None => other.into(),
+        },
+    }
 }
 
 /// `None` means this compositor is absent or did not answer (backend selection keys on it), not
@@ -87,6 +125,14 @@ pub trait Compositor: Send + Sync {
     fn focus_window(&self, handle: &str) -> Result<()>;
 
     fn close_window(&self, handle: &str) -> Result<()>;
+
+    fn set_scale(&self, _output: &str, _scale: f64) -> Result<()> {
+        anyhow::bail!("{} cannot change an output's scale", self.name())
+    }
+
+    fn set_transform(&self, _output: &str, _transform: &str) -> Result<()> {
+        anyhow::bail!("{} cannot rotate an output", self.name())
+    }
 
     fn focus_workspace(&self, _handle: &str) -> Result<()> {
         anyhow::bail!("{} cannot switch workspaces", self.name())
@@ -270,6 +316,24 @@ pub fn close_window(id: &str) -> Result<()> {
     backend.close_window(&handle)
 }
 
+pub fn set_scale(output: &str, scale: f64) -> Result<()> {
+    if !(0.5..=4.0).contains(&scale) {
+        anyhow::bail!("a scale of {scale} is outside 0.5 to 4");
+    }
+    let backend =
+        active().ok_or_else(|| anyhow::anyhow!("no supported compositor is responding"))?;
+    backend.set_scale(output, scale)
+}
+
+pub fn set_transform(output: &str, transform: &str) -> Result<()> {
+    if !TRANSFORMS.contains(&transform) {
+        anyhow::bail!("\"{transform}\" is not one of {}", TRANSFORMS.join(", "));
+    }
+    let backend =
+        active().ok_or_else(|| anyhow::anyhow!("no supported compositor is responding"))?;
+    backend.set_transform(output, transform)
+}
+
 pub fn focus_workspace(id: &str) -> Result<()> {
     match resolve(id) {
         Ok((backend, handle)) => backend.focus_workspace(&handle),
@@ -428,6 +492,14 @@ mod tests {
         sort_windows(&mut windows);
         let ids: Vec<&str> = windows.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn transforms_read_the_same_from_every_backend() {
+        assert_eq!(transform_name("Normal"), "normal");
+        assert_eq!(transform_name("_90"), "90");
+        assert_eq!(transform_name("Flipped270"), "flipped-270");
+        assert_eq!(transform_name("flipped-180"), "flipped-180");
     }
 
     #[test]

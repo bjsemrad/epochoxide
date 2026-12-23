@@ -341,12 +341,30 @@ pub fn session_env() -> Vec<(String, String)> {
 }
 
 pub fn run_shell(command: &str) -> Result<()> {
-    let mut child = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .envs(session_env())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
+    let spawn = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .envs(session_env())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+    };
+    let mut child = spawn(
+        "systemd-run",
+        &[
+            "--user",
+            "--scope",
+            "--collect",
+            "--quiet",
+            "--slice=app.slice",
+            "--",
+            "sh",
+            "-c",
+            command,
+        ],
+    )
+    .or_else(|_| spawn("sh", &["-c", command]))?;
     let command = command.to_string();
     thread::spawn(move || {
         let mut stderr = String::new();

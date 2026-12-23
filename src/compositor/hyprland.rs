@@ -1,7 +1,8 @@
 use super::ipc::{
-    hypr_ipc, hypr_output, hypr_watch, hypr_window_dispatch, hypr_workspace_dispatch,
+    hypr_ipc, hypr_output, hypr_send, hypr_watch, hypr_window_dispatch, hypr_workspace_dispatch,
+    lua_string,
 };
-use super::{Compositor, Monitor, Window, WindowRegion, Workspace};
+use super::{Compositor, Monitor, Window, WindowRegion, Workspace, TRANSFORMS};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -84,26 +85,19 @@ impl Compositor for Hyprland {
 
     fn monitors(&self) -> Option<Vec<Monitor>> {
         let monitors = json("j/monitors", &["monitors", "-j"])?;
-        Some(
-            monitors
-                .as_array()?
-                .iter()
-                .map(|monitor| Monitor {
-                    id: format!(
-                        "hypr:{}",
-                        monitor.get("id").and_then(Value::as_i64).unwrap_or(0)
-                    ),
-                    name: string(monitor, "name").unwrap_or_default(),
-                    width: monitor.get("width").and_then(Value::as_i64).unwrap_or(0),
-                    height: monitor.get("height").and_then(Value::as_i64).unwrap_or(0),
-                    scale: monitor.get("scale").and_then(Value::as_f64).unwrap_or(1.0),
-                    focused: monitor
-                        .get("focused")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                })
-                .collect(),
-        )
+        Some(monitors.as_array()?.iter().map(logical_monitor).collect())
+    }
+
+    fn set_scale(&self, output: &str, scale: f64) -> Result<()> {
+        reconfigure(output, Some(scale), None)
+    }
+
+    fn set_transform(&self, output: &str, transform: &str) -> Result<()> {
+        let code = TRANSFORMS
+            .iter()
+            .position(|name| *name == transform)
+            .ok_or_else(|| anyhow::anyhow!("unknown transform \"{transform}\""))?;
+        reconfigure(output, None, Some(code as i64))
     }
 
     fn window_regions(&self) -> Option<Vec<WindowRegion>> {
@@ -254,7 +248,7 @@ fn window(client: &Value, active: Option<&str>, monitor_names: &[String]) -> Win
             .unwrap_or(false),
         x: at(client, 0),
         y: at(client, 1),
-        width: 0,
+        width: size(client, 0),
     }
 }
 
@@ -274,6 +268,81 @@ fn region(client: &Value, active: Option<&str>, monitor_names: &[String]) -> Win
         y: at(client, 1),
         width: size(client, 0),
         height: size(client, 1),
+    }
+}
+
+/// Hyprland reports a monitor's mode in physical pixels; the other backends, and window sizes
+/// here, are logical, so the size is divided by the scale (and swapped when rotated).
+fn reconfigure(output: &str, scale: Option<f64>, transform: Option<i64>) -> Result<()> {
+    let monitors = json("j/monitors", &["monitors", "-j"])
+        .ok_or_else(|| anyhow::anyhow!("hyprland did not list its monitors"))?;
+    let monitor = monitors
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|m| string(m, "name").as_deref() == Some(output))
+        })
+        .ok_or_else(|| anyhow::anyhow!("hyprland has no monitor \"{output}\""))?;
+    let int = |key: &str| monitor.get(key).and_then(Value::as_i64).unwrap_or(0);
+    let refresh = monitor
+        .get("refreshRate")
+        .and_then(Value::as_f64)
+        .unwrap_or(60.0);
+    let mode = format!("{}x{}@{refresh:.3}", int("width"), int("height"));
+    let position = format!("{}x{}", int("x"), int("y"));
+    let scale =
+        scale.unwrap_or_else(|| monitor.get("scale").and_then(Value::as_f64).unwrap_or(1.0));
+    let transform = transform.unwrap_or_else(|| int("transform"));
+    let classic = format!("{output},{mode},{position},{scale},transform,{transform}");
+    if hypr_send(&["keyword", "monitor", &classic]) {
+        return Ok(());
+    }
+    let vrr = monitor.get("vrr").and_then(Value::as_bool) == Some(true);
+    let lua = format!(
+        "hl.monitor({{ output = {name}, mode = \"{mode}\", position = \"{position}\", scale = {scale}, transform = {transform}, vrr = {vrr} }}) return \"ok\"",
+        name = lua_string(output),
+        vrr = u8::from(vrr),
+    );
+    if hypr_send(&["repl", &lua]) {
+        return Ok(());
+    }
+    anyhow::bail!("hyprland rejected the change to {output}")
+}
+
+fn logical_monitor(monitor: &Value) -> Monitor {
+    let scale = monitor
+        .get("scale")
+        .and_then(Value::as_f64)
+        .filter(|scale| *scale > 0.0)
+        .unwrap_or(1.0);
+    let physical = |key: &str| monitor.get(key).and_then(Value::as_i64).unwrap_or(0);
+    let rotated = monitor
+        .get("transform")
+        .and_then(Value::as_i64)
+        .is_some_and(|transform| transform % 2 == 1);
+    let (width, height) = if rotated {
+        (physical("height"), physical("width"))
+    } else {
+        (physical("width"), physical("height"))
+    };
+    Monitor {
+        id: format!("hypr:{}", physical("id")),
+        name: string(monitor, "name").unwrap_or_default(),
+        width: (width as f64 / scale).round() as i64,
+        height: (height as f64 / scale).round() as i64,
+        scale,
+        focused: monitor
+            .get("focused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        pixel_width: width,
+        pixel_height: height,
+        transform: TRANSFORMS
+            .get(physical("transform") as usize)
+            .unwrap_or(&"normal")
+            .to_string(),
+        x: physical("x"),
+        y: physical("y"),
     }
 }
 
@@ -345,6 +414,26 @@ mod tests {
             "monitor": 1,
             "floating": false
         })
+    }
+
+    #[test]
+    fn a_monitor_reports_its_logical_size() {
+        let monitor = logical_monitor(&json!({
+            "id": 0, "name": "eDP-1", "width": 2880, "height": 1920,
+            "scale": 1.3333334, "transform": 0, "focused": true
+        }));
+        assert_eq!((monitor.width, monitor.height), (2160, 1440));
+        let rotated = logical_monitor(
+            &json!({ "width": 2880, "height": 1920, "scale": 2.0, "transform": 1 }),
+        );
+        assert_eq!((rotated.width, rotated.height), (960, 1440));
+    }
+
+    #[test]
+    fn a_window_carries_its_width() {
+        let mut client = client();
+        client["size"] = json!([2114, 1390]);
+        assert_eq!(window(&client, None, &[]).width, 2114);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::ipc::{niri_output, niri_request, niri_shell, niri_watch, run};
-use super::{Compositor, Monitor, Window, Workspace};
+use super::{transform_name, Compositor, Monitor, Window, Workspace};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -73,6 +73,15 @@ impl Compositor for Niri {
                 .map(|(key, output)| {
                     let logical = output.get("logical");
                     let field = |name: &str| logical.and_then(|l| l.get(name));
+                    let mode = output
+                        .get("current_mode")
+                        .and_then(Value::as_u64)
+                        .and_then(|index| output.get("modes")?.get(index as usize));
+                    let pixels = |name: &str| {
+                        mode.and_then(|m| m.get(name))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0)
+                    };
                     Monitor {
                         id: format!("niri:{key}"),
                         name: string(output, "name").unwrap_or(key),
@@ -83,10 +92,33 @@ impl Compositor for Niri {
                             .get("is_focused")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        pixel_width: pixels("width"),
+                        pixel_height: pixels("height"),
+                        transform: field("transform")
+                            .and_then(Value::as_str)
+                            .map(transform_name)
+                            .unwrap_or_default(),
+                        x: field("x").and_then(Value::as_i64).unwrap_or(0),
+                        y: field("y").and_then(Value::as_i64).unwrap_or(0),
                     }
                 })
                 .collect(),
         )
+    }
+
+    fn set_scale(&self, output: &str, scale: f64) -> Result<()> {
+        niri_request(&json!({
+            "Output": {
+                "output": output,
+                "action": { "Scale": { "scale": { "Specific": scale } } }
+            }
+        }))
+    }
+
+    fn set_transform(&self, output: &str, transform: &str) -> Result<()> {
+        niri_output(&["msg", "output", output, "transform", transform])
+            .map(|_| ())
+            .ok_or_else(|| anyhow::anyhow!("niri refused transform {transform} for {output}"))
     }
 
     fn focus_window(&self, handle: &str) -> Result<()> {
